@@ -227,7 +227,7 @@ export default function App() {
       setCurrentUser(userObj);
       setAuthPassword('');
     } catch {
-      setAuthError('Cannot reach backend server on port 8000.');
+      setAuthError('Cannot reach backend server. If Render is waking up, wait 30 seconds and try again.');
     } finally {
       setAuthLoading(false);
     }
