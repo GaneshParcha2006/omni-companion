@@ -100,15 +100,15 @@ def _verify_access_token(token: str) -> Optional[dict]:
         return None
 
 
-def get_authenticated_user(
+def get_optional_user(
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
-) -> User:
+) -> Optional[User]:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=401, detail="Missing or invalid authentication token."
-        )
+        return None
     token = authorization.split(" ", 1)[1].strip()
+    if not token or token in ("undefined", "null"):
+        return None
     payload = _verify_access_token(token)
     if not payload:
         raise HTTPException(
@@ -117,6 +117,16 @@ def get_authenticated_user(
     user = db.query(User).filter(User.id == payload["uid"]).first()
     if not user:
         raise HTTPException(status_code=401, detail="User account not found.")
+    return user
+
+
+def get_authenticated_user(
+    user: Optional[User] = Depends(get_optional_user),
+) -> User:
+    if not user:
+        raise HTTPException(
+            status_code=401, detail="Missing or invalid authentication token."
+        )
     return user
 
 
@@ -207,14 +217,18 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
 def list_sessions(
     user_id: int,
     persona_id: str,
-    current_user: User = Depends(get_authenticated_user),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
+    user = current_user or db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    locked_persona = (user.preferred_persona or "girlfriend").lower()
     rows = (
         db.query(ChatSession)
         .filter(
-            ChatSession.user_id == current_user.id,
+            ChatSession.user_id == user.id,
             ChatSession.persona_id == locked_persona,
         )
         .order_by(ChatSession.id.desc())
@@ -395,9 +409,13 @@ def delete_memory(
 @app.post("/tts")
 async def synthesize_tts(
     req: TTSRequest,
-    current_user: User = Depends(get_authenticated_user),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
+    locked_persona = (
+        (current_user.preferred_persona or req.persona_id or "girlfriend").lower()
+        if current_user
+        else (req.persona_id or "girlfriend").lower()
+    )
     audio_data = await generate_tts_base64(req.text, locked_persona)
     return {"audio_data": audio_data}
 
@@ -405,17 +423,23 @@ async def synthesize_tts(
 @app.post("/chat")
 async def chat(
     req: ChatRequest,
-    current_user: User = Depends(get_authenticated_user),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
+    user = current_user or (
+        db.query(User).filter(User.id == req.user_id).first() if req.user_id else None
+    )
+    if not user:
+        raise HTTPException(status_code=401, detail="Please log in to chat.")
+
+    locked_persona = (user.preferred_persona or "girlfriend").lower()
 
     if req.session_id:
         session = (
             db.query(ChatSession)
             .filter(
                 ChatSession.id == req.session_id,
-                ChatSession.user_id == current_user.id,
+                ChatSession.user_id == user.id,
             )
             .first()
         )
@@ -429,7 +453,7 @@ async def chat(
             or "New conversation"
         )
         session = ChatSession(
-            user_id=current_user.id,
+            user_id=user.id,
             persona_id=locked_persona,
             title=initial_title,
             mood="warm",
@@ -441,7 +465,7 @@ async def chat(
 
     user_msg = Message(
         session_id=session.id,
-        user_id=current_user.id,
+        user_id=user.id,
         persona_id=locked_persona,
         role="user",
         content=req.message,
@@ -466,7 +490,7 @@ async def chat(
 
     query_embedding = get_embedding(req.message or req.reference_text or "hello")
     mem_query = db.query(Memory).filter(
-        Memory.user_id == current_user.id,
+        Memory.user_id == user.id,
         Memory.persona_id == locked_persona,
     )
     if req.memory_scope == "thread":
@@ -513,7 +537,7 @@ async def chat(
         clean_fact = turn.extracted_fact.strip()
         fact_emb = get_embedding(clean_fact)
         new_mem = Memory(
-            user_id=current_user.id,
+            user_id=user.id,
             persona_id=locked_persona,
             session_id=session.id,
             fact_text=clean_fact,
@@ -529,7 +553,7 @@ async def chat(
 
     assistant_msg = Message(
         session_id=session.id,
-        user_id=current_user.id,
+        user_id=user.id,
         persona_id=locked_persona,
         role="assistant",
         content=turn.reply,

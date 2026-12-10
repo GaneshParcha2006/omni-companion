@@ -186,7 +186,13 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const saved = localStorage.getItem(AUTH_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : null;
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (!parsed?.token) {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -214,6 +220,7 @@ export default function App() {
   const [memories, setMemories] = useState([]);
   const [recalledNow, setRecalledNow] = useState([]);
   const [followUpTopic, setFollowUpTopic] = useState(null);
+  const [followUpAt, setFollowUpAt] = useState(null);
 
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
@@ -272,6 +279,32 @@ export default function App() {
     setVoiceModeOpen(false);
   };
 
+  const handleLogout = () => {
+    exitVoiceMode();
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    setCurrentUser(null);
+    setSessions([]);
+    setActiveSessionId(null);
+    setMessages([]);
+    setMemories([]);
+    setRecalledNow([]);
+    setFollowUpTopic(null);
+    setFollowUpAt(null);
+  };
+
+  const authFetch = async (url, options = {}) => {
+    const headers = {
+      ...(options.headers || {}),
+      ...(currentUser?.token ? { Authorization: `Bearer ${currentUser.token}` } : {}),
+    };
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401) {
+      handleLogout();
+      throw new Error('Unauthorized');
+    }
+    return res;
+  };
+
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -311,6 +344,7 @@ export default function App() {
         user_id: data.user_id,
         username: data.username,
         persona_id: data.persona_id,
+        token: data.token,
       };
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userObj));
       setCurrentUser(userObj);
@@ -320,18 +354,6 @@ export default function App() {
     } finally {
       setAuthLoading(false);
     }
-  };
-
-  const handleLogout = () => {
-    exitVoiceMode();
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-    setCurrentUser(null);
-    setSessions([]);
-    setActiveSessionId(null);
-    setMessages([]);
-    setMemories([]);
-    setRecalledNow([]);
-    setFollowUpTopic(null);
   };
 
   const playAudioData = (dataUrl) => {
@@ -365,7 +387,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch(`${API_BASE}/tts`, {
+      const res = await authFetch(`${API_BASE}/tts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ persona_id: persona, text: msg.content }),
@@ -392,10 +414,11 @@ export default function App() {
     setMemories([]);
     setRecalledNow([]);
     setFollowUpTopic(null);
+    setFollowUpAt(null);
     setMood('warm');
     setAffinity(50);
 
-    fetch(`${API_BASE}/sessions/${currentUser.user_id}/${currentUser.persona_id}`)
+    authFetch(`${API_BASE}/sessions/${currentUser.user_id}/${currentUser.persona_id}`)
       .then((res) => res.json())
       .then((list) => {
         if (!active) return;
@@ -413,7 +436,7 @@ export default function App() {
     setActiveSessionId(sessionId);
     setRecalledNow([]);
     try {
-      const res = await fetch(
+      const res = await authFetch(
         `${API_BASE}/session/${sessionId}?memory_scope=${scopeOverride}&voice_enabled=false`
       );
       if (!res.ok) return;
@@ -423,6 +446,7 @@ export default function App() {
       setAffinity(data.affinity_score ?? 50);
       setMemories(data.memories || []);
       setFollowUpTopic(data.follow_up_topic || null);
+      setFollowUpAt(data.follow_up_at || null);
     } catch (err) {
       console.error('Error loading session:', err);
     }
@@ -437,7 +461,7 @@ export default function App() {
 
   const handleDeleteMemory = async (memoryId) => {
     try {
-      await fetch(`${API_BASE}/memories/${memoryId}`, { method: 'DELETE' });
+      await authFetch(`${API_BASE}/memories/${memoryId}`, { method: 'DELETE' });
       setMemories((prev) => prev.filter((m) => m.id !== memoryId));
     } catch (err) {
       console.error('Failed to delete memory:', err);
@@ -448,7 +472,7 @@ export default function App() {
     if (!activeSessionId || isTyping) return;
     setIsTyping(true);
     try {
-      const res = await fetch(
+      const res = await authFetch(
         `${API_BASE}/session/${activeSessionId}/checkin-now?voice_enabled=false`,
         { method: 'POST' }
       );
@@ -456,6 +480,7 @@ export default function App() {
       const data = await res.json();
       setMessages((prev) => [...prev, { role: 'assistant', content: data.reply }]);
       setFollowUpTopic(null);
+      setFollowUpAt(null);
       setSessions((prev) =>
         prev.map((s) =>
           s.id === activeSessionId ? { ...s, follow_up_topic: null, follow_up_at: null } : s
@@ -467,6 +492,21 @@ export default function App() {
       setIsTyping(false);
     }
   };
+
+  useEffect(() => {
+    if (!activeSessionId || !followUpTopic || !followUpAt || isTyping) return;
+
+    const checkDue = () => {
+      const dueMs = new Date(followUpAt).getTime();
+      if (!Number.isNaN(dueMs) && Date.now() >= dueMs) {
+        handleTriggerCheckinNow();
+      }
+    };
+
+    checkDue();
+    const timer = setInterval(checkDue, 15000);
+    return () => clearInterval(timer);
+  }, [activeSessionId, followUpTopic, followUpAt, isTyping]);
 
   const clearAttachments = () => {
     setAttachedImage(null);
@@ -484,6 +524,7 @@ export default function App() {
     setMemories([]);
     setRecalledNow([]);
     setFollowUpTopic(null);
+    setFollowUpAt(null);
     setMood('warm');
     setAffinity(50);
     clearAttachments();
@@ -492,7 +533,7 @@ export default function App() {
   const handleDeleteSession = async (e, sessionId) => {
     e.stopPropagation();
     try {
-      await fetch(`${API_BASE}/sessions/${sessionId}`, { method: 'DELETE' });
+      await authFetch(`${API_BASE}/sessions/${sessionId}`, { method: 'DELETE' });
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       if (activeSessionId === sessionId) {
         handleNewChat();
@@ -572,7 +613,7 @@ export default function App() {
     setIsTyping(true);
 
     try {
-      const res = await fetch(`${API_BASE}/chat`, {
+      const res = await authFetch(`${API_BASE}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -588,7 +629,15 @@ export default function App() {
         }),
       });
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let errDetail = `Server error (${res.status})`;
+        try {
+          const errData = await res.json();
+          if (errData?.detail) errDetail = errData.detail;
+        } catch {}
+        throw new Error(errDetail);
+      }
+
       const data = await res.json();
 
       if (!activeSessionId && data.session_id) {
@@ -635,6 +684,7 @@ export default function App() {
       if (data.recalled_memories) setRecalledNow(data.recalled_memories);
       if (data.follow_up_topic) {
         setFollowUpTopic(data.follow_up_topic);
+        setFollowUpAt(data.follow_up_at || null);
       }
       if (data.saved_memory) {
         setMemories((prev) =>
@@ -642,6 +692,7 @@ export default function App() {
         );
       }
     } catch (err) {
+      if (err?.message === 'Unauthorized') return;
       console.error('Chat error:', err);
       if (isVoiceTurn) setVoiceStatus('idle');
       setMessages((prev) => [
@@ -649,7 +700,9 @@ export default function App() {
         {
           role: 'assistant',
           content:
-            'The server took too long to respond. Please try again in a few seconds!',
+            err?.message && err.message !== 'Failed to fetch'
+              ? `Error: ${err.message}`
+              : 'The server took too long to respond. Please try again in a few seconds!',
         },
       ]);
     } finally {
@@ -1417,7 +1470,7 @@ export default function App() {
             <div className="flex items-center gap-2 text-zinc-300 min-w-0">
               <Bell className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
               <span className="truncate">
-                Scheduled check-in: <strong className="text-white">{followUpTopic}</strong>
+                Auto check-in armed: <strong className="text-white">{followUpTopic}</strong>
               </span>
             </div>
             <button
