@@ -99,7 +99,7 @@ export default function App() {
   });
 
   // Auth Form States
-  const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
+  const [authMode, setAuthMode] = useState('login');
   const [authUsername, setAuthUsername] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [signupPersona, setSignupPersona] = useState('girlfriend');
@@ -559,7 +559,8 @@ export default function App() {
         ...prev,
         {
           role: 'assistant',
-          content: 'Connection hiccup—check that FastAPI is running on port 8000!',
+          content:
+            'The server took too long to respond (Render may be waking up or the request timed out). Please try again in a few seconds!',
         },
       ]);
     } finally {
@@ -1402,7 +1403,7 @@ export default function App() {
                         className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
-                          className={`group relative max-w-[80%] px-4 py-3 rounded-3xl text-sm sm:text-[15px] leading-relaxed shadow-md space-y-2.5 ${
+                          className={`group relative max-w-[85%] px-4 py-3 rounded-3xl text-sm sm:text-[15px] leading-relaxed shadow-md space-y-2.5 overflow-x-auto ${
                             isUser
                               ? `${theme.bubbleUser} rounded-br-md`
                               : 'bg-zinc-900 border border-white/10 text-zinc-100 rounded-bl-md'
@@ -1446,7 +1447,9 @@ export default function App() {
                             </div>
                           )}
 
-                          {msg.content && <div className="whitespace-pre-wrap">{msg.content}</div>}
+                          {msg.content && (
+                            <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                          )}
 
                           {!isUser && msg.content && (
                             <div className="pt-1 flex justify-end">

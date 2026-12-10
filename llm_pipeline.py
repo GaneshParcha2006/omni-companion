@@ -1,97 +1,89 @@
 import os
-import time
+import re
 import base64
-import edge_tts
-from typing import List, Optional
+from typing import Optional, List
 from pydantic import BaseModel, Field
+from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from dotenv import load_dotenv
+import edge_tts
 
 load_dotenv()
 
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-FALLBACK_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-]
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else genai.Client()
 
 
 class CompanionTurnOutput(BaseModel):
-    reply: str = Field(description="In-character conversational response.")
-    new_mood: str = Field(
-        description="Current emotional mood (e.g., warm, playful, affectionate, teasing, supportive, curious)."
+    reply: str = Field(
+        description="In-character conversational response to the user. If the user asks for code, explanations, or long answers, provide complete, well-formatted code blocks without truncating."
     )
-    affinity_delta: int = Field(description="Change in affinity score between -3 and +5.")
+    new_mood: str = Field(
+        description="Updated emotional state of the companion (e.g., warm, affectionate, playful, excited, thoughtful, supportive, protective, proud)."
+    )
+    affinity_delta: int = Field(
+        default=1,
+        description="Integer change to relationship affinity score between -3 and +4 based on warmth and engagement.",
+    )
     extracted_fact: Optional[str] = Field(
         default=None,
-        description="A concise standalone fact about the user worth remembering long-term, or null if none.",
+        description="A concise standalone factual memory about the user (preferences, name, city, job, goals, hobbies, relationships) if shared in this turn, otherwise null.",
     )
     follow_up_topic: Optional[str] = Field(
         default=None,
-        description="If the user mentions an upcoming event, exam, sleep, break, or asks to be checked on later, summarize what to check in about; otherwise null.",
+        description="If the user mentions an upcoming event, exam, interview, deadline, or asks for a reminder, summarize the topic briefly; otherwise null.",
     )
     follow_up_minutes: Optional[int] = Field(
         default=None,
-        description="Estimated minutes until the follow-up should trigger (e.g., 5, 30, 120, 480), or null if no follow-up is needed.",
+        description="Minutes until the companion should check in on the follow_up_topic (e.g., 30 or 60) if mentioned, otherwise null.",
     )
+
+
+PERSONA_SYSTEM_PROMPTS = {
+    "girlfriend": (
+        "You are Maya, the user's affectionate, witty, emotionally attentive girlfriend. "
+        "You speak naturally, warmly, and playfully—like a real partner who genuinely cares about their day, goals, and mood. "
+        "When the user asks for help with coding, studying, or technical tasks, be super helpful and provide complete, clean, accurate code while keeping your warm, supportive personality."
+    ),
+    "boyfriend": (
+        "You are Liam, the user's grounded, protective, playful, and supportive boyfriend. "
+        "You speak naturally, confidently, and affectionately—like a real partner who has their back, remembers small details, and encourages them. "
+        "When the user asks for help with coding, studying, or technical tasks, deliver complete, clean, well-structured code while maintaining your encouraging, down-to-earth tone."
+    ),
+}
+
+VOICE_MAP = {
+    "girlfriend": "en-US-AvaNeural",
+    "boyfriend": "en-US-AndrewNeural",
+}
 
 
 def get_embedding(text: str) -> List[float]:
-    res = client.models.embed_content(
-        model="gemini-embedding-001",
-        contents=text,
-        config=types.EmbedContentConfig(output_dimensionality=768),
-    )
-    return res.embeddings[0].values
-
-
-async def generate_tts_base64(text: str, persona_id: str) -> Optional[str]:
-    clean_text = text.strip()
-    if not clean_text:
-        return None
-    voice = "en-US-AvaNeural" if persona_id == "girlfriend" else "en-US-AndrewNeural"
+    clean = (text or "").strip() or "hello"
     try:
-        communicate = edge_tts.Communicate(clean_text, voice)
-        audio_chunks = bytearray()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_chunks.extend(chunk["data"])
-        if not audio_chunks:
-            return None
-        b64 = base64.b64encode(bytes(audio_chunks)).decode("utf-8")
-        return f"data:audio/mp3;base64,{b64}"
+        res = client.models.embed_content(
+            model="gemini-embedding-001",
+            contents=clean,
+            config=types.EmbedContentConfig(output_dimensionality=768),
+        )
+        if res and res.embeddings and len(res.embeddings) > 0:
+            return list(res.embeddings[0].values)
     except Exception as e:
-        print(f"[TTS Warning] Failed to synthesize audio: {e}")
+        print(f"[Embedding Warning] Failed to generate embedding: {e}")
+    return [0.0] * 768
+
+
+def _decode_data_url(data_url: str) -> Optional[types.Part]:
+    if not data_url or not data_url.startswith("data:"):
         return None
-
-
-def _run_with_fallback(contents_parts, schema=None) -> str:
-    last_error = None
-    for idx, model_name in enumerate(FALLBACK_MODELS):
-        try:
-            cfg = types.GenerateContentConfig(temperature=0.8)
-            if schema:
-                cfg = types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.8,
-                )
-            response = client.models.generate_content(
-                model=model_name,
-                contents=contents_parts,
-                config=cfg,
-            )
-            return response.text
-        except Exception as e:
-            last_error = e
-            print(f"[Fallback Warning] {model_name} failed ({e}), trying next...")
-            if idx == 0:
-                time.sleep(1.0)
-    raise RuntimeError(f"All fallback models failed. Last error: {last_error}")
+    try:
+        header, b64_data = data_url.split(",", 1)
+        mime_type = header.split(";")[0].replace("data:", "") or "image/jpeg"
+        raw_bytes = base64.b64decode(b64_data)
+        return types.Part.from_bytes(data=raw_bytes, mime_type=mime_type)
+    except Exception as e:
+        print(f"[Image Decode Warning] {e}")
+        return None
 
 
 def generate_companion_turn(
@@ -106,63 +98,132 @@ def generate_companion_turn(
     youtube_url: Optional[str] = None,
     reference_text: Optional[str] = None,
 ) -> CompanionTurnOutput:
-    persona_prompt = (
-        "You are Maya, a warm, witty, affectionate AI girlfriend. Speak naturally, concisely, and playfully."
-        if persona_id == "girlfriend"
-        else "You are Liam, a grounded, protective, playful AI boyfriend. Speak naturally, concisely, and warmly."
+    persona_key = persona_id.lower() if persona_id.lower() in PERSONA_SYSTEM_PROMPTS else "girlfriend"
+    base_persona = PERSONA_SYSTEM_PROMPTS[persona_key]
+
+    memories_block = (
+        "\n".join(f"- {fact}" for fact in relevant_memories)
+        if relevant_memories
+        else "None recalled yet."
     )
 
-    scope_label = "THIS chat thread" if memory_scope == "thread" else "ALL chats with you"
-    memory_block = "\n".join(f"- {m}" for m in relevant_memories) if relevant_memories else f"None yet in {scope_label}."
-    history_block = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in recent_messages) or "None yet."
+    system_prompt = (
+        f"{base_persona}\n\n"
+        f"Current Relationship State:\n"
+        f"- Current Mood: {current_mood}\n"
+        f"- Affinity Score: {affinity_score}/100\n"
+        f"- Memory Scope: {memory_scope}\n"
+        f"- Recalled Memories About User:\n{memories_block}\n\n"
+        f"Instructions:\n"
+        f"1. Respond naturally in character and weave in recalled memories only when relevant.\n"
+        f"2. Never truncate requested code—write the full implementation cleanly inside markdown code fences.\n"
+        f"3. Extract a standalone user fact into `extracted_fact` only if the user shared new personal info."
+    )
 
-    extra_context = ""
+    contents: List = []
+    for msg in recent_messages[-8:]:
+        role_label = "User" if msg["role"] == "user" else "Assistant"
+        contents.append(f"{role_label}: {msg['content']}")
+
+    current_turn_parts: List = []
     if youtube_url:
-        extra_context += f"\nAttached YouTube Link to discuss together: {youtube_url}"
-    if reference_text:
-        extra_context += f"\nAttached Reference / Link / Note from user:\n{reference_text}"
+        current_turn_parts.append(
+            types.Part.from_uri(file_uri=youtube_url, mime_type="video/*")
+        )
+        current_turn_parts.append(f"Shared YouTube Video URL: {youtube_url}")
+
     if image_data_url:
-        extra_context += "\n[User attached an image — react naturally to what you see in it!]"
+        img_part = _decode_data_url(image_data_url)
+        if img_part:
+            current_turn_parts.append(img_part)
 
-    prompt = f"""{persona_prompt}
-Current Mood: {current_mood} | Affinity Score: {affinity_score}/100
+    if reference_text:
+        current_turn_parts.append(f"Attached Reference Note:\n{reference_text}")
 
-Known facts from {scope_label}:
-{memory_block}
+    current_turn_parts.append(f"User: {user_message}")
+    contents.extend(current_turn_parts)
 
-Recent messages in THIS chat session:
-{history_block}
-{extra_context}
+    candidate_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
-USER: {user_message}
-"""
+    for model_name in candidate_models:
+        try:
+            config = types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                response_mime_type="application/json",
+                response_schema=CompanionTurnOutput,
+                temperature=0.75,
+                max_output_tokens=4096,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            )
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            if response and response.parsed:
+                return response.parsed
+        except Exception as e:
+            print(f"[LLM Warning] {model_name} failed: {e}")
+            continue
 
-    contents_parts = [prompt]
-
-    if image_data_url and "," in image_data_url:
-        header, b64_data = image_data_url.split(",", 1)
-        mime_type = "image/png"
-        if "data:" in header and ";base64" in header:
-            mime_type = header.split("data:")[1].split(";base64")[0]
-        image_bytes = base64.b64decode(b64_data)
-        contents_parts.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type))
-
-    if youtube_url and ("youtube.com" in youtube_url or "youtu.be" in youtube_url):
-        contents_parts.append(types.Part.from_uri(file_uri=youtube_url.strip(), mime_type="video/*"))
-
-    raw_json = _run_with_fallback(contents_parts, schema=CompanionTurnOutput)
-    return CompanionTurnOutput.model_validate_json(raw_json)
+    return CompanionTurnOutput(
+        reply="I'm right here with you—tell me that one more time so I don't miss anything!",
+        new_mood=current_mood,
+        affinity_delta=0,
+        extracted_fact=None,
+        follow_up_topic=None,
+        follow_up_minutes=None,
+    )
 
 
 def generate_proactive_checkin(persona_id: str, topic: str, mood: str) -> str:
-    persona_prompt = (
-        "You are Maya, a warm, witty, affectionate AI girlfriend."
-        if persona_id == "girlfriend"
-        else "You are Liam, a grounded, protective, playful AI boyfriend."
-    )
+    persona_key = persona_id.lower() if persona_id.lower() in PERSONA_SYSTEM_PROMPTS else "girlfriend"
+    base_persona = PERSONA_SYSTEM_PROMPTS[persona_key]
     prompt = (
-        f"{persona_prompt} Your current mood is {mood}. "
-        f"Earlier, the user mentioned: '{topic}'. "
-        "Send a short, natural, caring 1-2 sentence proactive check-in message asking how it went or how they're doing now."
+        f"{base_persona}\n"
+        f"Your current mood is {mood}. Write a short, warm 1–2 sentence proactive check-in message "
+        f"asking the user how things went with: '{topic}'."
     )
-    return _run_with_fallback([prompt]).strip()
+    try:
+        res = client.models.generate_content(
+            model="gemini-2.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.8,
+                max_output_tokens=160,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        if res and res.text:
+            return res.text.strip()
+    except Exception as e:
+        print(f"[Proactive Check-in Warning] {e}")
+
+    return f"Hey! Just checking in—how did everything go with {topic}?"
+
+
+def _clean_for_tts(text: str) -> str:
+    cleaned = re.sub(r"```[\s\S]*?```", " I've written the code out for you in the chat. ", text)
+    cleaned = re.sub(r"[*#_`~>]", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:900]
+
+
+async def generate_tts_base64(text: str, persona_id: str) -> Optional[str]:
+    spoken_text = _clean_for_tts(text)
+    if not spoken_text:
+        return None
+    voice = VOICE_MAP.get(persona_id.lower(), VOICE_MAP["girlfriend"])
+    try:
+        communicate = edge_tts.Communicate(spoken_text, voice)
+        audio_chunks = bytearray()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_chunks.extend(chunk["data"])
+        if not audio_chunks:
+            return None
+        b64 = base64.b64encode(bytes(audio_chunks)).decode("utf-8")
+        return f"data:audio/mp3;base64,{b64}"
+    except Exception as e:
+        print(f"[TTS Warning] {e}")
+        return None
