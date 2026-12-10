@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -480,7 +481,7 @@ async def chat(
         db.query(Message)
         .filter(Message.session_id == session.id)
         .order_by(Message.id.desc())
-        .limit(10)
+        .limit(9)
         .all()
     )
     recent_messages = [
@@ -488,7 +489,6 @@ async def chat(
         for m in reversed(recent_rows[1:])
     ]
 
-    query_embedding = get_embedding(req.message or req.reference_text or "hello")
     mem_query = db.query(Memory).filter(
         Memory.user_id == user.id,
         Memory.persona_id == locked_persona,
@@ -496,14 +496,21 @@ async def chat(
     if req.memory_scope == "thread":
         mem_query = mem_query.filter(Memory.session_id == session.id)
 
-    recalled_rows = (
-        mem_query.order_by(Memory.embedding.cosine_distance(query_embedding))
-        .limit(5)
-        .all()
-    )
-    recalled_facts = [m.fact_text for m in recalled_rows]
+    # Skip network embedding call when there are no saved memories yet
+    recalled_facts = []
+    if mem_query.first() is not None:
+        query_embedding = await run_in_threadpool(
+            get_embedding, req.message or req.reference_text or "hello"
+        )
+        recalled_rows = (
+            mem_query.order_by(Memory.embedding.cosine_distance(query_embedding))
+            .limit(5)
+            .all()
+        )
+        recalled_facts = [m.fact_text for m in recalled_rows]
 
-    turn = generate_companion_turn(
+    turn = await run_in_threadpool(
+        generate_companion_turn,
         persona_id=locked_persona,
         user_message=req.message,
         current_mood=session.mood or "warm",
@@ -535,7 +542,7 @@ async def chat(
     saved_memory_payload = None
     if turn.extracted_fact and turn.extracted_fact.strip():
         clean_fact = turn.extracted_fact.strip()
-        fact_emb = get_embedding(clean_fact)
+        fact_emb = await run_in_threadpool(get_embedding, clean_fact)
         new_mem = Memory(
             user_id=user.id,
             persona_id=locked_persona,

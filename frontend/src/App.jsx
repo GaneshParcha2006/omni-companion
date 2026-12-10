@@ -228,6 +228,8 @@ export default function App() {
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [loadingAudioIdx, setLoadingAudioIdx] = useState(null);
+  const [playingAudioIdx, setPlayingAudioIdx] = useState(null);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('idle');
 
@@ -258,6 +260,7 @@ export default function App() {
       audioRef.current = null;
     }
     setIsSpeaking(false);
+    setPlayingAudioIdx(null);
     setVoiceStatus('idle');
   };
 
@@ -356,7 +359,7 @@ export default function App() {
     }
   };
 
-  const playAudioData = (dataUrl) => {
+  const playAudioData = (dataUrl, idx = null) => {
     if (!dataUrl) {
       setVoiceStatus('idle');
       return;
@@ -365,27 +368,39 @@ export default function App() {
     const audio = new Audio(dataUrl);
     audioRef.current = audio;
     setIsSpeaking(true);
+    setPlayingAudioIdx(idx);
     setVoiceStatus('speaking');
     audio.onended = () => {
       setIsSpeaking(false);
+      setPlayingAudioIdx(null);
       setVoiceStatus('idle');
     };
     audio.onerror = () => {
       setIsSpeaking(false);
+      setPlayingAudioIdx(null);
       setVoiceStatus('idle');
     };
     audio.play().catch((err) => {
       console.warn('Audio playback blocked:', err);
       setIsSpeaking(false);
+      setPlayingAudioIdx(null);
       setVoiceStatus('idle');
     });
   };
 
   const replayMessageVoice = async (msg, idx) => {
-    if (msg.audio) {
-      playAudioData(msg.audio);
+    if (playingAudioIdx === idx) {
+      stopAudio();
       return;
     }
+    if (loadingAudioIdx === idx) return;
+
+    if (msg.audio) {
+      playAudioData(msg.audio, idx);
+      return;
+    }
+
+    setLoadingAudioIdx(idx);
     try {
       const res = await authFetch(`${API_BASE}/tts`, {
         method: 'POST',
@@ -397,10 +412,12 @@ export default function App() {
         setMessages((prev) =>
           prev.map((m, i) => (i === idx ? { ...m, audio: data.audio_data } : m))
         );
-        playAudioData(data.audio_data);
+        playAudioData(data.audio_data, idx);
       }
     } catch (err) {
       console.error('TTS replay failed:', err);
+    } finally {
+      setLoadingAudioIdx(null);
     }
   };
 
@@ -1586,11 +1603,26 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => replayMessageVoice(msg, idx)}
+                                disabled={loadingAudioIdx === idx}
                                 title="Listen to this message"
-                                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer disabled:opacity-60"
                               >
-                                <Volume2 className="w-3.5 h-3.5" />
-                                <span>Play voice</span>
+                                <Volume2
+                                  className={`w-3.5 h-3.5 ${
+                                    playingAudioIdx === idx
+                                      ? `${theme.accentText} animate-pulse`
+                                      : loadingAudioIdx === idx
+                                      ? 'animate-spin'
+                                      : ''
+                                  }`}
+                                />
+                                <span>
+                                  {loadingAudioIdx === idx
+                                    ? 'Preparing voice...'
+                                    : playingAudioIdx === idx
+                                    ? 'Stop voice'
+                                    : 'Play voice'}
+                                </span>
                               </button>
                             </div>
                           )}
