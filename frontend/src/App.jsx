@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   Heart,
   Shield,
@@ -26,9 +28,11 @@ import {
   User,
   Lock,
   ArrowRight,
+  Copy,
+  Check,
 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_BASE = import.meta.env.VITE_API_URL || '[http://127.0.0.1:8000](http://127.0.0.1:8000)';
 const AUTH_STORAGE_KEY = 'omnicompanion_user';
 
 const PERSONA_THEMES = {
@@ -88,6 +92,96 @@ function extractYouTubeId(url) {
   return match ? match[1] : null;
 }
 
+function CodeBlockWithCopy({ className, children }) {
+  const [copied, setCopied] = useState(false);
+  const match = /language-(\w+)/.exec(className || '');
+  const language = match ? match[1] : 'code';
+  const codeText = String(children).replace(/\n$/, '');
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(codeText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="my-2.5 rounded-2xl overflow-hidden border border-white/10 bg-zinc-950 text-zinc-100 shadow-inner">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-zinc-900/90 border-b border-white/10 text-xs text-zinc-400">
+        <span className="font-mono uppercase tracking-wider text-[11px]">{language}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400"/>
+              <span className="text-emerald-400">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5"/>
+              <span>Copy code</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-3.5 overflow-x-auto text-xs sm:text-[13px] leading-relaxed font-mono text-zinc-200">
+        <code>{codeText}</code>
+      </pre>
+    </div>
+  );
+}
+
+function FormattedMessage({ content }) {
+  return (
+    <div className="prose prose-invert prose-sm max-w-none break-words leading-relaxed space-y-2">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          code({ inline, className, children, ...props }) {
+            const isBlock = !inline && (className || String(children).includes('\n'));
+            if (isBlock) {
+              return <CodeBlockWithCopy className="{className}">{children}</CodeBlockWithCopy>;
+            }
+            return (
+              <code
+                className="px-1.5 py-0.5 rounded-md bg-black/40 border border-white/10 font-mono text-xs text-amber-200"
+                {...props}
+              >
+                {children}
+              </code>
+            );
+          },
+          p({ children }) {
+            return <p className="mb-2 last:mb-0 whitespace-pre-wrap">{children}</p>;
+          },
+          ul({ children }) {
+            return <ul className="list-disc pl-5 space-y-1 my-1.5">{children}</ul>;
+          },
+          ol({ children }) {
+            return <ol className="list-decimal pl-5 space-y-1 my-1.5">{children}</ol>;
+          },
+          a({ href, children }) {
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                className="underline text-sky-300 hover:text-sky-200"
+              >
+                {children}
+              </a>
+            );
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -98,7 +192,6 @@ export default function App() {
     }
   });
 
-  // Auth Form States
   const [authMode, setAuthMode] = useState('login');
   const [authUsername, setAuthUsername] = useState('');
   const [authPassword, setAuthPassword] = useState('');
@@ -106,7 +199,6 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  // Locked Persona from the authenticated user's account
   const persona = currentUser?.persona_id || 'girlfriend';
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -118,7 +210,6 @@ export default function App() {
   const [mood, setMood] = useState('warm');
   const [affinity, setAffinity] = useState(50);
 
-  // Hybrid Memory & Proactive Check-in States
   const [memoryScope, setMemoryScope] = useState('thread');
   const [memories, setMemories] = useState([]);
   const [recalledNow, setRecalledNow] = useState([]);
@@ -127,14 +218,12 @@ export default function App() {
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
-  // Dedicated Full-Screen Voice Mode States
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('idle');
 
-  // Multimodal "+" Dropdown States
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [activeModalInput, setActiveModalInput] = useState(null);
   const [tempAttachmentValue, setTempAttachmentValue] = useState('');
@@ -560,7 +649,7 @@ export default function App() {
         {
           role: 'assistant',
           content:
-            'The server took too long to respond (Render may be waking up or the request timed out). Please try again in a few seconds!',
+            'The server took too long to respond. Please try again in a few seconds!',
         },
       ]);
     } finally {
@@ -636,9 +725,6 @@ export default function App() {
     sendMessageText(input, false);
   };
 
-  // =========================================================================
-  // 1. LOGIN & SIGN UP SCREEN (Companion choice ONLY during Sign Up!)
-  // =========================================================================
   if (!currentUser) {
     return (
       <div className="relative min-h-screen w-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4 overflow-hidden selection:bg-white/20">
@@ -656,10 +742,9 @@ export default function App() {
           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
           className="relative z-10 w-full max-w-md rounded-3xl bg-zinc-900/90 backdrop-blur-2xl border border-white/10 p-6 sm:p-8 shadow-2xl space-y-6"
         >
-          {/* Brand Header */}
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-white/5 border border-white/10 mb-1">
-              <PersonaIcon className={`w-6 h-6 ${theme.accentText}`} />
+              <PersonaIcon ${theme.accentText}`} className="{`w-6" h-6/>
             </div>
             <h1 className="text-2xl font-semibold tracking-tight text-white">
               {authMode === 'login' ? 'Welcome Back' : 'Create Your Account'}
@@ -671,7 +756,6 @@ export default function App() {
             </p>
           </div>
 
-          {/* Log In / Sign Up Switcher */}
           <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-950 border border-white/10 text-xs font-medium">
             <button
               type="button"
@@ -707,7 +791,7 @@ export default function App() {
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-zinc-400 px-1">Username</label>
               <div className="flex items-center gap-2.5 bg-zinc-950 border border-white/10 focus-within:border-white/30 rounded-2xl px-3.5 py-2.5">
-                <User className="w-4 h-4 text-zinc-500 shrink-0" />
+                <User className="w-4 h-4 text-zinc-500 shrink-0"/>
                 <input
                   type="text"
                   autoFocus
@@ -722,7 +806,7 @@ export default function App() {
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-zinc-400 px-1">Password</label>
               <div className="flex items-center gap-2.5 bg-zinc-950 border border-white/10 focus-within:border-white/30 rounded-2xl px-3.5 py-2.5">
-                <Lock className="w-4 h-4 text-zinc-500 shrink-0" />
+                <Lock className="w-4 h-4 text-zinc-500 shrink-0"/>
                 <input
                   type="password"
                   value={authPassword}
@@ -733,7 +817,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Companion Selector: ONLY shown during Sign Up! */}
             {authMode === 'signup' && (
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between px-1">
@@ -743,7 +826,7 @@ export default function App() {
                   <span className="text-[11px] text-zinc-500">Permanent choice</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  {(['girlfriend', 'boyfriend']).map((key) => {
+                  {['girlfriend', 'boyfriend'].map((key) => {
                     const item = PERSONA_THEMES[key];
                     const Icon = item.icon;
                     const isSelected = signupPersona === key;
@@ -762,7 +845,7 @@ export default function App() {
                       >
                         <div className="flex items-center justify-between">
                           <div className={`w-7 h-7 rounded-xl ${item.accentBg} flex items-center justify-center`}>
-                            <Icon className="w-3.5 h-3.5 text-white" />
+                            <Icon className="w-3.5 h-3.5 text-white"/>
                           </div>
                           <span className="text-[11px] font-medium text-zinc-400">
                             {item.roleLabel}
@@ -799,7 +882,7 @@ export default function App() {
                   ? 'Log In'
                   : `Sign Up with ${theme.name}`}
               </span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4"/>
             </motion.button>
           </form>
         </motion.div>
@@ -807,9 +890,6 @@ export default function App() {
     );
   }
 
-  // =========================================================================
-  // 2. AUTHENTICATED WORKSPACE (Locked to chosen companion — no switch!)
-  // =========================================================================
   const renderComposer = (placement = 'bottom') => {
     const isCentered = placement === 'center';
     return (
@@ -832,35 +912,35 @@ export default function App() {
                   onClick={() => setAttachedImage(null)}
                   className="absolute top-1 right-1 p-0.5 rounded-full bg-black/80 text-white hover:bg-rose-500 cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3 h-3"/>
                 </button>
               </div>
             )}
 
             {attachedYoutube && (
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-red-500/15 border border-red-500/30 text-xs text-red-200">
-                <Play className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                <Play className="w-3.5 h-3.5 text-red-400 shrink-0"/>
                 <span className="max-w-[200px] truncate">{attachedYoutube}</span>
                 <button
                   type="button"
                   onClick={() => setAttachedYoutube('')}
                   className="text-red-300 hover:text-white cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5"/>
                 </button>
               </div>
             )}
 
             {attachedReference && (
               <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs ${theme.pillBg}`}>
-                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <FileText className="w-3.5 h-3.5 shrink-0"/>
                 <span className="max-w-[200px] truncate">{attachedReference}</span>
                 <button
                   type="button"
                   onClick={() => setAttachedReference('')}
                   className="opacity-80 hover:opacity-100 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5"/>
                 </button>
               </div>
             )}
@@ -882,7 +962,7 @@ export default function App() {
                   : 'text-zinc-400 hover:text-white hover:bg-white/10'
               }`}
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4"/>
             </button>
 
             <input
@@ -907,7 +987,7 @@ export default function App() {
               title={`Open Voice Mode with ${theme.name}`}
               className="p-2.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
             >
-              <Mic className="w-4 h-4" />
+              <Mic className="w-4 h-4"/>
             </motion.button>
 
             <motion.button
@@ -917,7 +997,7 @@ export default function App() {
               whileTap={{ scale: 0.92 }}
               className={`p-2.5 rounded-full ${theme.accentBg} ${theme.accentHover} text-white shadow-lg ${theme.accentGlow} disabled:opacity-30 disabled:pointer-events-none cursor-pointer`}
             >
-              <ArrowUp className="w-4 h-4" />
+              <ArrowUp className="w-4 h-4"/>
             </motion.button>
           </div>
         </form>
@@ -940,7 +1020,7 @@ export default function App() {
                     onClick={() => fileInputRef.current?.click()}
                     className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/10 text-sm text-zinc-100 transition-colors cursor-pointer"
                   >
-                    <Paperclip className="w-4 h-4 text-zinc-300 shrink-0" />
+                    <Paperclip className="w-4 h-4 text-zinc-300 shrink-0"/>
                     <span>Add photos</span>
                   </button>
 
@@ -952,7 +1032,7 @@ export default function App() {
                     }}
                     className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/10 text-sm text-zinc-100 transition-colors cursor-pointer"
                   >
-                    <Play className="w-4 h-4 text-zinc-300 shrink-0" />
+                    <Play className="w-4 h-4 text-zinc-300 shrink-0"/>
                     <span>Add YouTube link</span>
                   </button>
 
@@ -966,7 +1046,7 @@ export default function App() {
                     }}
                     className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/10 text-sm text-zinc-100 transition-colors cursor-pointer"
                   >
-                    <FileText className="w-4 h-4 text-zinc-300 shrink-0" />
+                    <FileText className="w-4 h-4 text-zinc-300 shrink-0"/>
                     <span>Add reference / notes</span>
                   </button>
                 </div>
@@ -981,7 +1061,7 @@ export default function App() {
                       onClick={() => setActiveModalInput(null)}
                       className="text-zinc-400 hover:text-white cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5"/>
                     </button>
                   </div>
 
@@ -994,7 +1074,7 @@ export default function App() {
                       onKeyDown={(e) =>
                         e.key === 'Enter' && (e.preventDefault(), saveModalAttachment())
                       }
-                      placeholder="https://youtube.com/watch?v=..."
+                      placeholder="[https://youtube.com/watch?v=](https://youtube.com/watch?v=)..."
                       className="w-full bg-zinc-950 border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none"
                     />
                   ) : (
@@ -1035,7 +1115,6 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen bg-zinc-950 text-zinc-100 flex overflow-hidden selection:bg-white/20">
-      {/* FULL-SCREEN "MEET VOICE" OVERLAY */}
       <AnimatePresence>
         {voiceModeOpen && (
           <motion.div
@@ -1047,7 +1126,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold tracking-tight text-zinc-200">
-                <PersonaIcon className={`w-4 h-4 ${theme.accentText}`} />
+                <PersonaIcon ${theme.accentText}`} className="{`w-4" h-4/>
                 <span>OmniCompanion • {theme.name}</span>
               </div>
 
@@ -1057,7 +1136,7 @@ export default function App() {
                 title="Exit Voice Mode"
                 className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5"/>
               </button>
             </div>
 
@@ -1121,12 +1200,12 @@ export default function App() {
               >
                 {isListening ? (
                   <>
-                    <MicOff className="w-4 h-4 text-rose-400 animate-pulse" />
+                    <MicOff className="w-4 h-4 text-rose-400 animate-pulse"/>
                     <span>Tap to stop</span>
                   </>
                 ) : (
                   <>
-                    <Mic className="w-4 h-4" />
+                    <Mic className="w-4 h-4"/>
                     <span>Tap to talk</span>
                   </>
                 )}
@@ -1135,7 +1214,7 @@ export default function App() {
 
             <div className="max-w-md mx-auto w-full text-center space-y-3 pb-2">
               <div className="px-4 py-3 rounded-xl bg-zinc-950 border border-white/10 text-xs text-zinc-400 flex items-center justify-center gap-2.5">
-                <Mic className="w-4 h-4 text-zinc-400 shrink-0" />
+                <Mic className="w-4 h-4 text-zinc-400 shrink-0"/>
                 <span>
                   Tap the button above when you&apos;re ready to speak. Your voice chat saves directly to this thread.
                 </span>
@@ -1145,13 +1224,11 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Ambient Companion Glow */}
       <div
         className={`pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-[700px] h-[360px] rounded-full blur-[140px] ${theme.ambientOrb}`}
       />
 
-      {/* LEFT SIDEBAR */}
-      <AnimatePresence initial={false}>
+      <AnimatePresence initial="{false}">
         {sidebarOpen && (
           <motion.aside
             initial={{ width: 0, opacity: 0 }}
@@ -1163,7 +1240,7 @@ export default function App() {
             <div className="p-3 flex items-center justify-between">
               <div className="flex items-center gap-2 px-2">
                 <div className={`w-6 h-6 rounded-lg ${theme.accentBg} flex items-center justify-center`}>
-                  <PersonaIcon className="w-3.5 h-3.5 text-white" />
+                  <PersonaIcon className="w-3.5 h-3.5 text-white"/>
                 </div>
                 <span className="font-semibold text-sm tracking-tight text-zinc-100">
                   OmniCompanion
@@ -1176,7 +1253,7 @@ export default function App() {
                 title="Close sidebar"
                 className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
               >
-                <PanelLeft className="w-4 h-4" />
+                <PanelLeft className="w-4 h-4"/>
               </motion.button>
             </div>
 
@@ -1187,7 +1264,7 @@ export default function App() {
                 onClick={handleNewChat}
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-sm font-medium text-zinc-100 transition-colors cursor-pointer"
               >
-                <SquarePen className={`w-4 h-4 ${theme.accentText}`} />
+                <SquarePen ${theme.accentText}`} className="{`w-4" h-4/>
                 <span>New chat</span>
               </motion.button>
             </div>
@@ -1218,16 +1295,13 @@ export default function App() {
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70"/>
                         <span className="truncate">{s.title}</span>
                       </div>
 
                       <div className="flex items-center gap-1">
                         {s.follow_up_topic && (
-                          <Bell
-                            title={`Scheduled check-in: ${s.follow_up_topic}`}
-                            className={`w-3 h-3 ${theme.accentText} shrink-0`}
-                          />
+                          <Bell ${s.follow_up_topic}`} ${theme.accentText} check-in: className="{`w-3" h-3 shrink-0`} title="{`Scheduled"/>
                         )}
                         <button
                           type="button"
@@ -1235,7 +1309,7 @@ export default function App() {
                           title="Delete chat & memory"
                           className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-white/10 transition-all cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5"/>
                         </button>
                       </div>
                     </motion.div>
@@ -1244,7 +1318,6 @@ export default function App() {
               )}
             </div>
 
-            {/* User Profile & Log Out Footer */}
             <div className="p-3 border-t border-white/10 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className={`w-7 h-7 rounded-full ${theme.accentBg} flex items-center justify-center text-xs font-bold text-white uppercase shrink-0`}>
@@ -1266,7 +1339,7 @@ export default function App() {
                 title="Log out"
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5"/>
                 <span>Log out</span>
               </button>
             </div>
@@ -1274,7 +1347,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* CENTER MAIN WORKSPACE */}
       <div className="flex-1 flex flex-col h-full relative z-10 min-w-0">
         <header className="h-14 px-4 flex items-center justify-between border-b border-white/[0.06]">
           <div className="flex items-center gap-2">
@@ -1287,7 +1359,7 @@ export default function App() {
                   title="Open sidebar"
                   className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
                 >
-                  <PanelLeft className="w-4 h-4" />
+                  <PanelLeft className="w-4 h-4"/>
                 </motion.button>
                 <motion.button
                   whileHover={{ scale: 1.08 }}
@@ -1296,15 +1368,14 @@ export default function App() {
                   title="New chat"
                   className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
                 >
-                  <SquarePen className="w-4 h-4" />
+                  <SquarePen className="w-4 h-4"/>
                 </motion.button>
               </>
             )}
 
-            {/* Locked Companion Identity Badge (No Switch/Toggle!) */}
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-zinc-900 border border-white/10">
               <div className={`w-5 h-5 rounded-lg ${theme.accentBg} flex items-center justify-center`}>
-                <PersonaIcon className="w-3 h-3 text-white" />
+                <PersonaIcon className="w-3 h-3 text-white"/>
               </div>
               <span className="text-xs font-semibold text-white">{theme.name}</span>
               <span className="text-[11px] text-zinc-400">• {theme.roleLabel}</span>
@@ -1327,7 +1398,7 @@ export default function App() {
                   : 'bg-zinc-900 border-white/10 text-zinc-300 hover:text-white'
               }`}
             >
-              <Brain className="w-3.5 h-3.5" />
+              <Brain className="w-3.5 h-3.5"/>
               <span className="hidden sm:inline">Memory</span>
               {memories.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-white/10 text-[10px]">
@@ -1341,7 +1412,7 @@ export default function App() {
         {followUpTopic && (
           <div className="px-4 py-2 bg-zinc-900/80 border-b border-white/10 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-zinc-300 min-w-0">
-              <Bell className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
+              <Bell ${theme.accentText} className="{`w-3.5" h-3.5 shrink-0`}/>
               <span className="truncate">
                 Scheduled check-in: <strong className="text-white">{followUpTopic}</strong>
               </span>
@@ -1390,7 +1461,7 @@ export default function App() {
           <>
             <div className="flex-1 overflow-y-auto px-4 py-6">
               <div className="max-w-3xl mx-auto space-y-5">
-                <AnimatePresence initial={false}>
+                <AnimatePresence initial="{false}">
                   {messages.map((msg, idx) => {
                     const isUser = msg.role === 'user';
                     const ytId = extractYouTubeId(msg.youtube);
@@ -1426,13 +1497,13 @@ export default function App() {
                             >
                               {ytId && (
                                 <img
-                                  src={`https://img.youtube.com/vi/${ytId}/hqdefault.jpg`}
+                                  src={`[https://img.youtube.com/vi/$](https://img.youtube.com/vi/$){ytId}/hqdefault.jpg`}
                                   alt="YouTube thumbnail"
                                   className="w-full max-h-44 object-cover"
                                 />
                               )}
                               <div className="px-3 py-2 flex items-center gap-2 text-xs">
-                                <Play className="w-4 h-4 text-red-400 shrink-0" />
+                                <Play className="w-4 h-4 text-red-400 shrink-0"/>
                                 <span className="truncate">{msg.youtube}</span>
                               </div>
                             </a>
@@ -1441,15 +1512,18 @@ export default function App() {
                           {msg.reference && (
                             <div className="p-2.5 rounded-xl bg-black/25 border border-white/15 text-xs whitespace-pre-wrap">
                               <div className="font-semibold opacity-75 mb-1 flex items-center gap-1">
-                                <FileText className="w-3 h-3" /> Reference
+                                <FileText className="w-3 h-3"/> Reference
                               </div>
                               {msg.reference}
                             </div>
                           )}
 
-                          {msg.content && (
-                            <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-                          )}
+                          {msg.content &&
+                            (isUser ? (
+                              <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                            ) : (
+                              <FormattedMessage content="{msg.content}"/>
+                            ))}
 
                           {!isUser && msg.content && (
                             <div className="pt-1 flex justify-end">
@@ -1459,7 +1533,7 @@ export default function App() {
                                 title="Listen to this message"
                                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
                               >
-                                <Volume2 className="w-3.5 h-3.5" />
+                                <Volume2 className="w-3.5 h-3.5"/>
                                 <span>Play voice</span>
                               </button>
                             </div>
@@ -1503,7 +1577,6 @@ export default function App() {
         )}
       </div>
 
-      {/* RIGHT SLIDE-OVER HYBRID MEMORY & TELEMETRY DRAWER */}
       <AnimatePresence>
         {memoryDrawerOpen && (
           <motion.aside
@@ -1515,7 +1588,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-medium">
-                <Activity className={`w-4 h-4 ${theme.accentText}`} />
+                <Activity ${theme.accentText}`} className="{`w-4" h-4/>
                 <span>Telemetry & Memory</span>
               </div>
               {activeSessionId && (
@@ -1524,7 +1597,7 @@ export default function App() {
                   onClick={(e) => handleDeleteSession(e, activeSessionId)}
                   className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3 h-3" />
+                  <Trash2 className="w-3 h-3"/>
                   <span>Delete Chat</span>
                 </button>
               )}
@@ -1540,7 +1613,7 @@ export default function App() {
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5" />
+                <Layers className="w-3.5 h-3.5"/>
                 <span>Thread Only</span>
               </button>
               <button
@@ -1552,7 +1625,7 @@ export default function App() {
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                <Globe className="w-3.5 h-3.5" />
+                <Globe className="w-3.5 h-3.5"/>
                 <span>Global Persona</span>
               </button>
             </div>
@@ -1581,7 +1654,7 @@ export default function App() {
             {recalledNow.length > 0 && (
               <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                  <Sparkles className="w-3 h-3" />
+                  <Sparkles className="w-3 h-3"/>
                   <span>Recalled This Turn</span>
                 </div>
                 {recalledNow.map((fact, i) => (
@@ -1595,7 +1668,7 @@ export default function App() {
             <div className="flex-1 space-y-2">
               <div className="flex items-center justify-between text-xs font-medium text-zinc-300">
                 <div className="flex items-center gap-1.5">
-                  <Brain className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  <Brain ${theme.accentText}`} className="{`w-3.5" h-3.5/>
                   <span>
                     {memoryScope === 'thread' ? 'Thread Memories' : `All ${theme.name} Memories`}
                   </span>
@@ -1622,7 +1695,7 @@ export default function App() {
                       title="Delete memory fact"
                       className="opacity-0 group-hover:opacity-100 p-1 rounded text-zinc-500 hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3.5 h-3.5"/>
                     </button>
                   </div>
                 ))
