@@ -14,8 +14,18 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-FAST_MODEL = "gemini-3.5-flash-lite"
-PRO_MODEL = "gemini-3.5-flash"
+FAST_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+]
+MULTIMODAL_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+]
 EMBED_MODEL = "text-embedding-004"
 
 _EMBED_CACHE: Dict[str, List[float]] = {}
@@ -138,13 +148,12 @@ def generate_companion_turn(
         except Exception as e:
             print("Image decode warning:", e)
 
-    models_to_try = [PRO_MODEL, FAST_MODEL] if has_media else [FAST_MODEL, PRO_MODEL]
+    models_to_try = MULTIMODAL_MODELS if has_media else FAST_MODELS
 
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         response_mime_type="application/json",
         temperature=0.75,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
     )
 
     for model_name in models_to_try:
@@ -175,7 +184,7 @@ def generate_companion_turn(
 
 def generate_proactive_checkin(persona_id: str, topic: str, mood: str = "warm") -> str:
     system_base = PERSONA_PROMPTS.get(persona_id, PERSONA_PROMPTS["girlfriend"])
-    for model_name in (FAST_MODEL, PRO_MODEL):
+    for model_name in FAST_MODELS:
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -183,7 +192,6 @@ def generate_proactive_checkin(persona_id: str, topic: str, mood: str = "warm") 
                 config=types.GenerateContentConfig(
                     system_instruction=system_base,
                     temperature=0.85,
-                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
             )
             text = (response.text or "").strip()
