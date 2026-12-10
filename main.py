@@ -39,26 +39,14 @@ def on_startup():
     init_db()
 
 
+@app.get("/")
+def root_status():
+    return {"status": "ok", "service": "OmniCompanion API"}
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
-
-
-def _get_user_persona(user: User) -> str:
-    for attr in ("persona_id", "locked_persona", "companion_persona", "persona"):
-        val = getattr(user, attr, None)
-        if val:
-            return str(val).lower()
-    return "girlfriend"
-
-
-def _create_user_record(username: str, password_hash: str, chosen_persona: str) -> User:
-    kwargs = {"username": username, "password_hash": password_hash}
-    for attr in ("persona_id", "locked_persona", "companion_persona", "persona"):
-        if hasattr(User, attr):
-            kwargs[attr] = chosen_persona
-            break
-    return User(**kwargs)
 
 
 def _hash_password(password: str, salt: Optional[str] = None) -> str:
@@ -179,21 +167,21 @@ def signup(req: SignupRequest, db: Session = Depends(get_db)):
         else "girlfriend"
     )
 
-    user = _create_user_record(
+    user = User(
         username=clean_user,
         password_hash=_hash_password(req.password),
-        chosen_persona=chosen_persona,
+        preferred_persona=chosen_persona,
     )
     db.add(user)
     db.commit()
     db.refresh(user)
 
-    actual_persona = _get_user_persona(user)
-    token = _create_access_token(user.id, user.username, actual_persona)
+    locked_persona = (user.preferred_persona or "girlfriend").lower()
+    token = _create_access_token(user.id, user.username, locked_persona)
     return {
         "user_id": user.id,
         "username": user.username,
-        "persona_id": actual_persona,
+        "persona_id": locked_persona,
         "token": token,
     }
 
@@ -205,12 +193,12 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
     if not user or not _verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
-    actual_persona = _get_user_persona(user)
-    token = _create_access_token(user.id, user.username, actual_persona)
+    locked_persona = (user.preferred_persona or "girlfriend").lower()
+    token = _create_access_token(user.id, user.username, locked_persona)
     return {
         "user_id": user.id,
         "username": user.username,
-        "persona_id": actual_persona,
+        "persona_id": locked_persona,
         "token": token,
     }
 
@@ -222,7 +210,7 @@ def list_sessions(
     current_user: User = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ):
-    locked_persona = _get_user_persona(current_user)
+    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
     rows = (
         db.query(ChatSession)
         .filter(
@@ -277,6 +265,8 @@ def get_session(
             db.add(
                 Message(
                     session_id=session.id,
+                    user_id=current_user.id,
+                    persona_id=session.persona_id,
                     role="assistant",
                     content=checkin_text,
                 )
@@ -348,7 +338,15 @@ def trigger_checkin_now(
         topic=session.follow_up_topic,
         mood=session.mood or "warm",
     )
-    db.add(Message(session_id=session.id, role="assistant", content=reply_text))
+    db.add(
+        Message(
+            session_id=session.id,
+            user_id=current_user.id,
+            persona_id=session.persona_id,
+            role="assistant",
+            content=reply_text,
+        )
+    )
     session.follow_up_topic = None
     session.follow_up_at = None
     db.commit()
@@ -399,7 +397,7 @@ async def synthesize_tts(
     req: TTSRequest,
     current_user: User = Depends(get_authenticated_user),
 ):
-    locked_persona = _get_user_persona(current_user)
+    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
     audio_data = await generate_tts_base64(req.text, locked_persona)
     return {"audio_data": audio_data}
 
@@ -410,7 +408,7 @@ async def chat(
     current_user: User = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ):
-    locked_persona = _get_user_persona(current_user)
+    locked_persona = (current_user.preferred_persona or "girlfriend").lower()
 
     if req.session_id:
         session = (
@@ -443,6 +441,8 @@ async def chat(
 
     user_msg = Message(
         session_id=session.id,
+        user_id=current_user.id,
+        persona_id=locked_persona,
         role="user",
         content=req.message,
         image_data=req.image_data,
@@ -529,6 +529,8 @@ async def chat(
 
     assistant_msg = Message(
         session_id=session.id,
+        user_id=current_user.id,
+        persona_id=locked_persona,
         role="assistant",
         content=turn.reply,
     )
