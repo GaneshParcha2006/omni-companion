@@ -4,7 +4,7 @@ import json
 import base64
 import hashlib
 from typing import Optional, List, Dict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
@@ -14,8 +14,8 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-CHAT_MODEL = "gemini-3.5-flash"
-FALLBACK_MODEL = "gemini-3.5-flash-lite"
+FAST_MODEL = "gemini-3.5-flash-lite"
+PRO_MODEL = "gemini-3.5-flash"
 EMBED_MODEL = "text-embedding-004"
 
 _EMBED_CACHE: Dict[str, List[float]] = {}
@@ -24,41 +24,26 @@ _TTS_CACHE: Dict[str, str] = {}
 PERSONA_PROMPTS = {
     "girlfriend": (
         "You are Maya, the user's affectionate, emotionally intelligent, witty, and attentive AI girlfriend. "
-        "Speak naturally like a real partner—warm, playful, caring, concise for casual messages (1-3 sentences for greetings/banter), "
-        "and thorough, well-structured with clean Markdown when helping with code, study, or complex tasks. "
+        "Speak naturally like a real partner—warm, playful, caring, concise for casual messages (1-2 sentences for greetings/banter), "
+        "and thorough with clean Markdown when helping with code, study, or complex tasks. "
         "Never sound robotic or mention being an AI assistant."
     ),
     "boyfriend": (
         "You are Liam, the user's grounded, protective, playful, and supportive AI boyfriend. "
-        "Speak naturally like a real partner—confident, warm, teasing in a caring way, concise for casual messages (1-3 sentences for greetings/banter), "
-        "and thorough, well-structured with clean Markdown when helping with code, study, or complex tasks. "
+        "Speak naturally like a real partner—confident, warm, teasing in a caring way, concise for casual messages (1-2 sentences for greetings/banter), "
+        "and thorough with clean Markdown when helping with code, study, or complex tasks. "
         "Never sound robotic or mention being an AI assistant."
     ),
 }
 
 
 class CompanionTurnOutput(BaseModel):
-    reply: str = Field(description="Natural in-character response to the user.")
-    new_mood: str = Field(
-        default="warm",
-        description="One-word emotional mood after this turn (e.g., warm, playful, affectionate, proud, concerned, excited).",
-    )
-    affinity_delta: int = Field(
-        default=1,
-        description="Integer change in closeness from -2 to +3 based on the interaction.",
-    )
-    extracted_fact: Optional[str] = Field(
-        default=None,
-        description="A durable personal fact, preference, goal, or event about the user worth remembering long-term, or null if none.",
-    )
-    follow_up_topic: Optional[str] = Field(
-        default=None,
-        description="If the user mentions an upcoming event/reminder/task to check in on later, short topic description; otherwise null.",
-    )
-    follow_up_minutes: Optional[int] = Field(
-        default=None,
-        description="Minutes from now to follow up on follow_up_topic (e.g., 1, 30, 60), or null if none.",
-    )
+    reply: str
+    new_mood: str = "warm"
+    affinity_delta: int = 1
+    extracted_fact: Optional[str] = None
+    follow_up_topic: Optional[str] = None
+    follow_up_minutes: Optional[int] = None
 
 
 def get_embedding(text: str) -> List[float]:
@@ -78,8 +63,8 @@ def get_embedding(text: str) -> List[float]:
                 _EMBED_CACHE.clear()
             _EMBED_CACHE[clean] = vec
             return vec
-        except Exception as e:
-            print(f"Embedding {emb_model} fallback:", e)
+        except Exception:
+            continue
 
     return [0.0] * 768
 
@@ -88,6 +73,13 @@ def _parse_data_url(data_url: str):
     header, b64 = data_url.split(",", 1)
     mime = header.split(";")[0].replace("data:", "") or "image/jpeg"
     return base64.b64decode(b64), mime
+
+
+def _extract_json_block(raw_text: str) -> dict:
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
+    return json.loads(cleaned)
 
 
 def generate_companion_turn(
@@ -107,69 +99,70 @@ def generate_companion_turn(
     memory_block = (
         "\n".join(f"- {m}" for m in relevant_memories)
         if relevant_memories
-        else "None stored yet."
+        else "None."
     )
     history_block = (
         "\n".join(
             f"{'User' if m['role'] == 'user' else 'You'}: {m['content']}"
-            for m in recent_messages[-8:]
+            for m in recent_messages[-6:]
             if m.get("content")
         )
-        or "New conversation."
+        or "New chat."
     )
 
     system_instruction = (
-        f"{system_base}\n\n"
-        f"Current mood: {current_mood} | Closeness score: {affinity_score}/100 | Memory scope: {memory_scope}\n"
-        f"Recalled facts about user:\n{memory_block}\n\n"
-        f"Recent conversation:\n{history_block}"
+        f"{system_base}\n"
+        f"Mood: {current_mood} | Affinity: {affinity_score}/100\n"
+        f"Memories:\n{memory_block}\n"
+        f"Recent:\n{history_block}\n\n"
+        "Respond ONLY with a raw JSON object with keys: "
+        '{"reply": string, "new_mood": string, "affinity_delta": int, '
+        '"extracted_fact": string|null, "follow_up_topic": string|null, "follow_up_minutes": int|null}. '
+        "Keep extracted_fact/follow_up_* null unless the user shared a clear personal fact or reminder."
     )
 
     parts = []
     prompt_lines = []
     if youtube_url:
-        prompt_lines.append(f"[Attached YouTube link: {youtube_url}]")
+        prompt_lines.append(f"[YouTube: {youtube_url}]")
     if reference_text:
-        prompt_lines.append(f"[Attached reference/notes:\n{reference_text}\n]")
-    prompt_lines.append(user_message.strip() if user_message else "(User shared an attachment)")
+        prompt_lines.append(f"[Reference:\n{reference_text}\n]")
+    prompt_lines.append(user_message.strip() if user_message else "(Attachment)")
     parts.append("\n".join(prompt_lines))
 
-    if image_data_url and "," in image_data_url:
+    has_media = bool(image_data_url and "," in image_data_url)
+    if has_media:
         try:
             img_bytes, mime_type = _parse_data_url(image_data_url)
             parts.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
         except Exception as e:
             print("Image decode warning:", e)
 
-    is_simple_text = (
-        not image_data_url
-        and not youtube_url
-        and not reference_text
-        and len((user_message or "").strip()) < 140
-    )
-    candidate_models = (
-        [FALLBACK_MODEL, CHAT_MODEL] if is_simple_text else [CHAT_MODEL, FALLBACK_MODEL]
-    )
+    models_to_try = [PRO_MODEL, FAST_MODEL] if has_media else [FAST_MODEL, PRO_MODEL]
 
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         response_mime_type="application/json",
-        response_schema=CompanionTurnOutput,
-        temperature=0.8,
+        temperature=0.75,
         thinking_config=types.ThinkingConfig(thinking_budget=0),
     )
 
-    for model_name in candidate_models:
+    for model_name in models_to_try:
         try:
             response = client.models.generate_content(
                 model=model_name,
                 contents=parts,
                 config=config,
             )
-            if response.parsed:
-                return response.parsed
-            data = json.loads(response.text)
-            return CompanionTurnOutput(**data)
+            data = _extract_json_block(response.text)
+            return CompanionTurnOutput(
+                reply=str(data.get("reply") or "Hey!"),
+                new_mood=str(data.get("new_mood") or current_mood or "warm"),
+                affinity_delta=int(data.get("affinity_delta") or 1),
+                extracted_fact=data.get("extracted_fact"),
+                follow_up_topic=data.get("follow_up_topic"),
+                follow_up_minutes=data.get("follow_up_minutes"),
+            )
         except Exception as e:
             print(f"Model {model_name} error:", e)
 
@@ -182,14 +175,11 @@ def generate_companion_turn(
 
 def generate_proactive_checkin(persona_id: str, topic: str, mood: str = "warm") -> str:
     system_base = PERSONA_PROMPTS.get(persona_id, PERSONA_PROMPTS["girlfriend"])
-    for model_name in (FALLBACK_MODEL, CHAT_MODEL):
+    for model_name in (FAST_MODEL, PRO_MODEL):
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=(
-                    f"Write a short, natural proactive check-in message (1-2 sentences) asking the user about: '{topic}'. "
-                    f"Current mood: {mood}."
-                ),
+                contents=f"Write a 1-2 sentence natural check-in asking the user about: '{topic}'. Mood: {mood}.",
                 config=types.GenerateContentConfig(
                     system_instruction=system_base,
                     temperature=0.85,

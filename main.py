@@ -446,6 +446,18 @@ async def chat(
         )
         if not session:
             raise HTTPException(status_code=404, detail="Chat session not found")
+
+        recent_rows = (
+            db.query(Message)
+            .filter(Message.session_id == session.id)
+            .order_by(Message.id.desc())
+            .limit(6)
+            .all()
+        )
+        recent_messages = [
+            {"role": m.role, "content": m.content}
+            for m in reversed(recent_rows)
+        ]
     else:
         initial_title = (
             (req.message or "").strip()[:38]
@@ -461,33 +473,8 @@ async def chat(
             affinity_score=50,
         )
         db.add(session)
-        db.commit()
-        db.refresh(session)
-
-    user_msg = Message(
-        session_id=session.id,
-        user_id=user.id,
-        persona_id=locked_persona,
-        role="user",
-        content=req.message,
-        image_data=req.image_data,
-        youtube_url=req.youtube_url,
-        reference_text=req.reference_text,
-    )
-    db.add(user_msg)
-    db.commit()
-
-    recent_rows = (
-        db.query(Message)
-        .filter(Message.session_id == session.id)
-        .order_by(Message.id.desc())
-        .limit(9)
-        .all()
-    )
-    recent_messages = [
-        {"role": m.role, "content": m.content}
-        for m in reversed(recent_rows[1:])
-    ]
+        db.flush()
+        recent_messages = []
 
     mem_query = db.query(Memory).filter(
         Memory.user_id == user.id,
@@ -496,7 +483,6 @@ async def chat(
     if req.memory_scope == "thread":
         mem_query = mem_query.filter(Memory.session_id == session.id)
 
-    # Skip network embedding call when there are no saved memories yet
     recalled_facts = []
     if mem_query.first() is not None:
         query_embedding = await run_in_threadpool(
@@ -504,7 +490,7 @@ async def chat(
         )
         recalled_rows = (
             mem_query.order_by(Memory.embedding.cosine_distance(query_embedding))
-            .limit(5)
+            .limit(4)
             .all()
         )
         recalled_facts = [m.fact_text for m in recalled_rows]
@@ -539,6 +525,28 @@ async def chat(
         session.follow_up_at = due
         follow_up_iso = due.isoformat()
 
+    db.add(
+        Message(
+            session_id=session.id,
+            user_id=user.id,
+            persona_id=locked_persona,
+            role="user",
+            content=req.message,
+            image_data=req.image_data,
+            youtube_url=req.youtube_url,
+            reference_text=req.reference_text,
+        )
+    )
+    db.add(
+        Message(
+            session_id=session.id,
+            user_id=user.id,
+            persona_id=locked_persona,
+            role="assistant",
+            content=turn.reply,
+        )
+    )
+
     saved_memory_payload = None
     if turn.extracted_fact and turn.extracted_fact.strip():
         clean_fact = turn.extracted_fact.strip()
@@ -558,14 +566,6 @@ async def chat(
             "session_id": new_mem.session_id,
         }
 
-    assistant_msg = Message(
-        session_id=session.id,
-        user_id=user.id,
-        persona_id=locked_persona,
-        role="assistant",
-        content=turn.reply,
-    )
-    db.add(assistant_msg)
     db.commit()
 
     audio_data = None
