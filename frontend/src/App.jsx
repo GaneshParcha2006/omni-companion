@@ -92,6 +92,39 @@ function extractYouTubeId(url) {
   return match ? match[1] : null;
 }
 
+function cleanTextForSpeech(text) {
+  if (!text) return '';
+  return text
+    .replace(/```[\s\S]*?```/g, ' I shared the code snippet for you in the chat. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
+    .replace(/[#*_~>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickBrowserVoice(personaId) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+
+  const enVoices = voices.filter((v) => v.lang?.toLowerCase().startsWith('en'));
+  const pool = enVoices.length ? enVoices : voices;
+
+  if (personaId === 'girlfriend') {
+    return (
+      pool.find((v) =>
+        /ava|aria|jenny|samantha|zira|victoria|female|google us english/i.test(v.name)
+      ) || pool[0]
+    );
+  }
+  return (
+    pool.find((v) =>
+      /andrew|guy|david|daniel|alex|mark|male|google uk english male/i.test(v.name)
+    ) || pool[0]
+  );
+}
+
 function CodeBlockWithCopy({ className, children }) {
   const [copied, setCopied] = useState(false);
   const match = /language-(\w+)/.exec(className || '');
@@ -227,8 +260,6 @@ export default function App() {
 
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [loadingAudioIdx, setLoadingAudioIdx] = useState(null);
   const [playingAudioIdx, setPlayingAudioIdx] = useState(null);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('idle');
@@ -242,7 +273,6 @@ export default function App() {
 
   const fileInputRef = useRef(null);
   const chatEndRef = useRef(null);
-  const audioRef = useRef(null);
   const recognitionRef = useRef(null);
   const voiceSendRef = useRef(null);
 
@@ -254,12 +284,20 @@ export default function App() {
   const theme = PERSONA_THEMES[activeThemeKey] || PERSONA_THEMES.girlfriend;
   const PersonaIcon = theme.icon;
 
-  const stopAudio = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
+  // Preload browser speech voices immediately on mount
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
     }
-    setIsSpeaking(false);
+  }, []);
+
+  const stopAudio = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     setPlayingAudioIdx(null);
     setVoiceStatus('idle');
   };
@@ -359,66 +397,50 @@ export default function App() {
     }
   };
 
-  const playAudioData = (dataUrl, idx = null) => {
-    if (!dataUrl) {
+  const speakTextInstant = (rawText, idx = null) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       setVoiceStatus('idle');
       return;
     }
+
+    const spoken = cleanTextForSpeech(rawText);
+    if (!spoken) {
+      setVoiceStatus('idle');
+      return;
+    }
+
     stopAudio();
-    const audio = new Audio(dataUrl);
-    audioRef.current = audio;
-    setIsSpeaking(true);
-    setPlayingAudioIdx(idx);
-    setVoiceStatus('speaking');
-    audio.onended = () => {
-      setIsSpeaking(false);
+
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    const chosenVoice = pickBrowserVoice(persona);
+    if (chosenVoice) {
+      utterance.voice = chosenVoice;
+    }
+    utterance.rate = 1.05;
+    utterance.pitch = persona === 'girlfriend' ? 1.06 : 0.96;
+
+    utterance.onstart = () => {
+      setPlayingAudioIdx(idx);
+      setVoiceStatus('speaking');
+    };
+    utterance.onend = () => {
       setPlayingAudioIdx(null);
       setVoiceStatus('idle');
     };
-    audio.onerror = () => {
-      setIsSpeaking(false);
+    utterance.onerror = () => {
       setPlayingAudioIdx(null);
       setVoiceStatus('idle');
     };
-    audio.play().catch((err) => {
-      console.warn('Audio playback blocked:', err);
-      setIsSpeaking(false);
-      setPlayingAudioIdx(null);
-      setVoiceStatus('idle');
-    });
+
+    window.speechSynthesis.speak(utterance);
   };
 
-  const replayMessageVoice = async (msg, idx) => {
+  const replayMessageVoice = (msg, idx) => {
     if (playingAudioIdx === idx) {
       stopAudio();
       return;
     }
-    if (loadingAudioIdx === idx) return;
-
-    if (msg.audio) {
-      playAudioData(msg.audio, idx);
-      return;
-    }
-
-    setLoadingAudioIdx(idx);
-    try {
-      const res = await authFetch(`${API_BASE}/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ persona_id: persona, text: msg.content }),
-      });
-      const data = await res.json();
-      if (data.audio_data) {
-        setMessages((prev) =>
-          prev.map((m, i) => (i === idx ? { ...m, audio: data.audio_data } : m))
-        );
-        playAudioData(data.audio_data, idx);
-      }
-    } catch (err) {
-      console.error('TTS replay failed:', err);
-    } finally {
-      setLoadingAudioIdx(null);
-    }
+    speakTextInstant(msg.content, idx);
   };
 
   useEffect(() => {
@@ -641,7 +663,7 @@ export default function App() {
           image_data: currentImg,
           youtube_url: currentYt || null,
           reference_text: currentRef || null,
-          voice_enabled: isVoiceTurn,
+          voice_enabled: false,
           memory_scope: memoryScope,
         }),
       });
@@ -687,13 +709,11 @@ export default function App() {
 
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: data.reply, audio: data.audio_data },
+        { role: 'assistant', content: data.reply },
       ]);
 
-      if (isVoiceTurn && data.audio_data) {
-        playAudioData(data.audio_data);
-      } else if (isVoiceTurn) {
-        setVoiceStatus('idle');
+      if (isVoiceTurn && data.reply) {
+        speakTextInstant(data.reply);
       }
 
       if (data.mood) setMood(data.mood);
@@ -1214,7 +1234,7 @@ export default function App() {
               <div className="space-y-2">
                 <h2 className="text-3xl font-semibold tracking-tight">Meet Voice</h2>
                 <p className="text-sm text-zinc-400 leading-relaxed">
-                  Say what&apos;s on your mind. {theme.name} listens and responds out loud.
+                  Say what&apos;s on your mind. {theme.name} listens and responds out loud immediately.
                 </p>
               </div>
 
@@ -1603,26 +1623,15 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => replayMessageVoice(msg, idx)}
-                                disabled={loadingAudioIdx === idx}
                                 title="Listen to this message"
-                                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer disabled:opacity-60"
+                                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
                               >
                                 <Volume2
                                   className={`w-3.5 h-3.5 ${
-                                    playingAudioIdx === idx
-                                      ? `${theme.accentText} animate-pulse`
-                                      : loadingAudioIdx === idx
-                                      ? 'animate-spin'
-                                      : ''
+                                    playingAudioIdx === idx ? `${theme.accentText} animate-pulse` : ''
                                   }`}
                                 />
-                                <span>
-                                  {loadingAudioIdx === idx
-                                    ? 'Preparing voice...'
-                                    : playingAudioIdx === idx
-                                    ? 'Stop voice'
-                                    : 'Play voice'}
-                                </span>
+                                <span>{playingAudioIdx === idx ? 'Stop voice' : 'Play voice'}</span>
                               </button>
                             </div>
                           )}
