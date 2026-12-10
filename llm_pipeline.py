@@ -14,8 +14,8 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-CHAT_MODEL = "gemini-2.5-flash"
-FALLBACK_MODEL = "gemini-2.5-flash-lite"
+CHAT_MODEL = "gemini-3.5-flash"
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
 EMBED_MODEL = "text-embedding-004"
 
 _EMBED_CACHE: Dict[str, List[float]] = {}
@@ -66,20 +66,22 @@ def get_embedding(text: str) -> List[float]:
     if clean in _EMBED_CACHE:
         return _EMBED_CACHE[clean]
 
-    try:
-        res = client.models.embed_content(
-            model=EMBED_MODEL,
-            contents=clean,
-            config=types.EmbedContentConfig(output_dimensionality=768),
-        )
-        vec = list(res.embeddings[0].values)
-        if len(_EMBED_CACHE) > 250:
-            _EMBED_CACHE.clear()
-        _EMBED_CACHE[clean] = vec
-        return vec
-    except Exception as e:
-        print("Embedding fallback:", e)
-        return [0.0] * 768
+    for emb_model in (EMBED_MODEL, "gemini-embedding-001"):
+        try:
+            res = client.models.embed_content(
+                model=emb_model,
+                contents=clean,
+                config=types.EmbedContentConfig(output_dimensionality=768),
+            )
+            vec = list(res.embeddings[0].values)
+            if len(_EMBED_CACHE) > 250:
+                _EMBED_CACHE.clear()
+            _EMBED_CACHE[clean] = vec
+            return vec
+        except Exception as e:
+            print(f"Embedding {emb_model} fallback:", e)
+
+    return [0.0] * 768
 
 
 def _parse_data_url(data_url: str):
@@ -139,14 +141,15 @@ def generate_companion_turn(
         except Exception as e:
             print("Image decode warning:", e)
 
-    # Use fast lite model for short plain-text chat turns so replies arrive in <1s
     is_simple_text = (
         not image_data_url
         and not youtube_url
         and not reference_text
         and len((user_message or "").strip()) < 140
     )
-    selected_model = FALLBACK_MODEL if is_simple_text else CHAT_MODEL
+    candidate_models = (
+        [FALLBACK_MODEL, CHAT_MODEL] if is_simple_text else [CHAT_MODEL, FALLBACK_MODEL]
+    )
 
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
@@ -156,7 +159,7 @@ def generate_companion_turn(
         thinking_config=types.ThinkingConfig(thinking_budget=0),
     )
 
-    for model_name in (selected_model, CHAT_MODEL, FALLBACK_MODEL):
+    for model_name in candidate_models:
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -179,22 +182,26 @@ def generate_companion_turn(
 
 def generate_proactive_checkin(persona_id: str, topic: str, mood: str = "warm") -> str:
     system_base = PERSONA_PROMPTS.get(persona_id, PERSONA_PROMPTS["girlfriend"])
-    try:
-        response = client.models.generate_content(
-            model=FALLBACK_MODEL,
-            contents=(
-                f"Write a short, natural proactive check-in message (1-2 sentences) asking the user about: '{topic}'. "
-                f"Current mood: {mood}."
-            ),
-            config=types.GenerateContentConfig(
-                system_instruction=system_base,
-                temperature=0.85,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
-        )
-        return (response.text or "").strip() or f"Hey! Just checking in on {topic}—how did it go?"
-    except Exception:
-        return f"Hey! Just checking in on {topic}—how is it going?"
+    for model_name in (FALLBACK_MODEL, CHAT_MODEL):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=(
+                    f"Write a short, natural proactive check-in message (1-2 sentences) asking the user about: '{topic}'. "
+                    f"Current mood: {mood}."
+                ),
+                config=types.GenerateContentConfig(
+                    system_instruction=system_base,
+                    temperature=0.85,
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
+                ),
+            )
+            text = (response.text or "").strip()
+            if text:
+                return text
+        except Exception:
+            continue
+    return f"Hey! Just checking in on {topic}—how is it going?"
 
 
 def _clean_text_for_speech(text: str) -> str:
