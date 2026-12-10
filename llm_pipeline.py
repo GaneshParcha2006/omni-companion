@@ -143,7 +143,11 @@ def generate_companion_turn(
     current_turn_parts.append(f"User: {user_message}")
     contents.extend(current_turn_parts)
 
-    candidate_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    candidate_models = [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+    ]
 
     for model_name in candidate_models:
         try:
@@ -152,7 +156,7 @@ def generate_companion_turn(
                 response_mime_type="application/json",
                 response_schema=CompanionTurnOutput,
                 temperature=0.75,
-                max_output_tokens=4096,
+                max_output_tokens=8192,
                 thinking_config=types.ThinkingConfig(thinking_budget=0),
             )
             response = client.models.generate_content(
@@ -186,7 +190,7 @@ def generate_proactive_checkin(persona_id: str, topic: str, mood: str) -> str:
     )
     try:
         res = client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 temperature=0.8,
